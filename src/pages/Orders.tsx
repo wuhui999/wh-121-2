@@ -16,6 +16,8 @@ import {
   ChevronRight,
   DollarSign,
   ArrowRight,
+  RefreshCw,
+  History,
 } from 'lucide-react';
 import { api, ORDER_STATUS, EQUIPMENT_TYPES } from '@/lib/api';
 import { useAuthStore, useUIStore } from '@/store';
@@ -79,8 +81,27 @@ interface Order {
     refund_amount: number;
     additional_payment: number;
   };
+  renewals?: RenewalRecord[];
   created_at: string;
   updated_at: string;
+}
+
+interface RenewalRecord {
+  id: number;
+  order_id: number;
+  old_end_date: string;
+  new_end_date: string;
+  old_expected_return_time: string;
+  new_expected_return_time: string;
+  old_days: number;
+  new_days: number;
+  old_total_rent: number;
+  new_total_rent: number;
+  additional_rent: number;
+  handler_id: number;
+  created_at: string;
+  remark?: string;
+  handler_name: string;
 }
 
 interface RawOrder {
@@ -108,6 +129,7 @@ interface RawOrder {
   lending?: any;
   return?: any;
   settlement?: any;
+  renewals?: any[];
   created_at: string;
   updated_at: string;
 }
@@ -182,6 +204,23 @@ function transformOrder(raw: RawOrder): Order {
       refund_amount: raw.settlement.refund_amount,
       additional_payment: raw.settlement.additional_payment,
     } : undefined,
+    renewals: raw.renewals?.map((r: any) => ({
+      id: r.id,
+      order_id: r.order_id,
+      old_end_date: r.old_end_date,
+      new_end_date: r.new_end_date,
+      old_expected_return_time: r.old_expected_return_time,
+      new_expected_return_time: r.new_expected_return_time,
+      old_days: r.old_days,
+      new_days: r.new_days,
+      old_total_rent: r.old_total_rent,
+      new_total_rent: r.new_total_rent,
+      additional_rent: r.additional_rent,
+      handler_id: r.handler_id,
+      created_at: r.created_at,
+      remark: r.remark || undefined,
+      handler_name: r.handler_name,
+    })),
     created_at: raw.created_at,
     updated_at: raw.updated_at,
   };
@@ -215,7 +254,19 @@ export default function Orders() {
 
   const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [renewModalOpen, setRenewModalOpen] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [renewFormData, setRenewFormData] = useState({
+    new_end_date: '',
+    new_expected_return_time: '',
+    remark: '',
+  });
+  const [renewSummary, setRenewSummary] = useState<{
+    additionalDays: number;
+    additionalRent: number;
+    newTotalRent: number;
+    newDays: number;
+  } | null>(null);
 
   const [availableEquipments, setAvailableEquipments] = useState<Equipment[]>([]);
   const [formData, setFormData] = useState({
@@ -426,6 +477,95 @@ export default function Orders() {
       }
     } catch {
       showToast('取消失败', 'error');
+    }
+  };
+
+  const openRenewModal = (order: Order) => {
+    setSelectedOrder(order);
+    const dayAfterEnd = new Date(order.end_date);
+    dayAfterEnd.setDate(dayAfterEnd.getDate() + 1);
+    setRenewFormData({
+      new_end_date: dayAfterEnd.toISOString().split('T')[0],
+      new_expected_return_time: '',
+      remark: '',
+    });
+    setRenewSummary(null);
+    setRenewModalOpen(true);
+  };
+
+  const closeRenewModal = () => {
+    setRenewModalOpen(false);
+    setRenewFormData({
+      new_end_date: '',
+      new_expected_return_time: '',
+      remark: '',
+    });
+    setRenewSummary(null);
+  };
+
+  useEffect(() => {
+    if (!selectedOrder || !renewFormData.new_end_date) {
+      setRenewSummary(null);
+      return;
+    }
+
+    const newEnd = new Date(renewFormData.new_end_date);
+    const oldEnd = new Date(selectedOrder.end_date);
+    const start = new Date(selectedOrder.start_date);
+
+    if (newEnd <= oldEnd) {
+      setRenewSummary(null);
+      return;
+    }
+
+    const newDays = Math.ceil((newEnd.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+    const additionalDays = newDays - selectedOrder.days;
+    const dailyRate = selectedOrder.equipment?.daily_rent || 0;
+    const newTotalRent = Number((newDays * dailyRate).toFixed(2));
+    const additionalRent = Number((newTotalRent - selectedOrder.total_rent).toFixed(2));
+
+    setRenewSummary({
+      additionalDays,
+      additionalRent,
+      newTotalRent,
+      newDays,
+    });
+  }, [selectedOrder, renewFormData.new_end_date]);
+
+  const handleRenew = async () => {
+    if (!selectedOrder || !renewSummary) return;
+
+    const newEnd = new Date(renewFormData.new_end_date);
+    const oldEnd = new Date(selectedOrder.end_date);
+    if (newEnd <= oldEnd) {
+      showToast('新结束日期必须晚于原结束日期', 'error');
+      return;
+    }
+
+    try {
+      const response = await api.orders.renew(selectedOrder.id, {
+        new_end_date: renewFormData.new_end_date,
+        new_expected_return_time: renewFormData.new_expected_return_time || undefined,
+        remark: renewFormData.remark || undefined,
+      });
+
+      if (response.success) {
+        showToast(`续租成功！追加租金 ¥${response.data.additional_rent.toFixed(2)}`, 'success');
+        closeRenewModal();
+        fetchOrders();
+
+        if (response.data.order) {
+          const detailResponse = await api.orders.get(selectedOrder.id);
+          if (detailResponse.success && detailResponse.data) {
+            setSelectedOrder(transformOrder(detailResponse.data as RawOrder));
+            setDetailModalOpen(true);
+          }
+        }
+      } else {
+        showToast(response.error || '续租失败', 'error');
+      }
+    } catch {
+      showToast('续租失败', 'error');
     }
   };
 
@@ -732,6 +872,18 @@ export default function Orders() {
                     取消预约
                   </button>
                 )}
+                {isClerk && selectedOrder.status === 'lent' && (
+                  <button
+                    onClick={() => {
+                      setDetailModalOpen(false);
+                      openRenewModal(selectedOrder);
+                    }}
+                    className="px-4 py-2 bg-amber-500 text-white rounded-lg hover:bg-amber-600 transition-colors flex items-center gap-1"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    续租
+                  </button>
+                )}
               </div>
 
               <div className="bg-gray-50 rounded-xl p-4 space-y-3">
@@ -930,6 +1082,55 @@ export default function Orders() {
                 </div>
               )}
 
+              {selectedOrder.renewals && selectedOrder.renewals.length > 0 && (
+                <div className="bg-amber-50 rounded-xl p-4 space-y-3">
+                  <h3 className="font-medium text-amber-900 flex items-center gap-2">
+                    <History className="w-4 h-4" />
+                    续租记录
+                  </h3>
+                  <div className="space-y-3">
+                    {selectedOrder.renewals.map((renewal, index) => (
+                      <div key={renewal.id} className="bg-white/60 rounded-lg p-3 space-y-2">
+                        <div className="flex items-center justify-between text-sm">
+                          <span className="font-medium text-amber-900">第 {index + 1} 次续租</span>
+                          <span className="text-amber-600 text-xs">{formatDateTime(renewal.created_at)}</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-sm">
+                          <div>
+                            <span className="text-amber-600">操作人：</span>
+                            <span className="font-medium text-amber-900">{renewal.handler_name}</span>
+                          </div>
+                          <div>
+                            <span className="text-amber-600">原租期：</span>
+                            <span className="font-medium text-amber-900">{renewal.old_days} 天</span>
+                          </div>
+                          <div className="col-span-2">
+                            <span className="text-amber-600">续租时间：</span>
+                            <span className="font-medium text-amber-900">
+                              {formatDate(renewal.old_end_date)} → {formatDate(renewal.new_end_date)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-amber-600">追加租金：</span>
+                            <span className="font-medium text-red-600">+¥{renewal.additional_rent.toFixed(2)}</span>
+                          </div>
+                          <div>
+                            <span className="text-amber-600">新总租金：</span>
+                            <span className="font-medium text-amber-900">¥{renewal.new_total_rent.toFixed(2)}</span>
+                          </div>
+                          {renewal.remark && (
+                            <div className="col-span-2">
+                              <span className="text-amber-600">备注：</span>
+                              <span className="font-medium text-amber-900">{renewal.remark}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {selectedOrder.remark && (
                 <div className="bg-gray-50 rounded-xl p-4">
                   <h3 className="font-medium text-gray-900 mb-2">备注</h3>
@@ -1089,6 +1290,141 @@ export default function Orders() {
               </button>
               <button
                 onClick={() => closeCreateModal()}
+                className="flex-1 py-2 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200 transition-colors"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {renewModalOpen && selectedOrder && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between p-6 border-b border-gray-200">
+              <div>
+                <h2 className="text-xl font-semibold text-gray-900">续租</h2>
+                <p className="text-sm text-gray-500 mt-0.5">订单号：{selectedOrder.order_no}</p>
+              </div>
+              <button
+                onClick={closeRenewModal}
+                className="p-1 hover:bg-gray-100 rounded-full transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="bg-amber-50 rounded-lg p-3 text-sm">
+                <div className="flex items-center gap-2 text-amber-900 mb-1">
+                  <Package className="w-4 h-4" />
+                  <span className="font-medium">{selectedOrder.equipment?.brand} {selectedOrder.equipment?.model}</span>
+                </div>
+                <div className="text-amber-600 text-xs">
+                  {selectedOrder.equipment?.equipment_no} · 日租金 ¥{selectedOrder.equipment?.daily_rent.toFixed(2)}
+                </div>
+              </div>
+
+              <div className="bg-gray-50 rounded-lg p-3 text-sm">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-gray-500">原租期：</span>
+                    <span className="font-medium">{selectedOrder.start_date} 至 {selectedOrder.end_date}</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-500">租期：</span>
+                    <span className="font-medium">{selectedOrder.days} 天</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-500">当前总租金：</span>
+                    <span className="font-medium text-green-600">¥{selectedOrder.total_rent.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span className="text-gray-500">日租金：</span>
+                    <span className="font-medium">¥{selectedOrder.equipment?.daily_rent.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-gray-700">新结束日期 *</label>
+                <input
+                  type="date"
+                  value={renewFormData.new_end_date}
+                  onChange={(e) => setRenewFormData({ ...renewFormData, new_end_date: e.target.value })}
+                  min={new Date(selectedOrder.end_date).toISOString().split('T')[0]}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-gray-700">预计归还时间（可选）</label>
+                <input
+                  type="datetime-local"
+                  value={renewFormData.new_expected_return_time}
+                  onChange={(e) => setRenewFormData({ ...renewFormData, new_expected_return_time: e.target.value })}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none"
+                />
+                <p className="text-xs text-gray-500">不填则默认为新结束日期的 23:59:59</p>
+              </div>
+
+              {renewSummary && (
+                <div className="bg-green-50 rounded-lg p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-green-700 font-medium mb-2">
+                    <CheckCircle className="w-4 h-4" />
+                    续租信息确认
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-sm">
+                    <div className="flex justify-between">
+                      <span className="text-green-600">延长天数：</span>
+                      <span className="font-medium text-green-900">+{renewSummary.additionalDays} 天</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-green-600">新总租期：</span>
+                      <span className="font-medium text-green-900">{renewSummary.newDays} 天</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-green-600">原总租金：</span>
+                      <span className="font-medium text-green-900">¥{selectedOrder.total_rent.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-green-600">追加租金：</span>
+                      <span className="font-medium text-red-600">+¥{renewSummary.additionalRent.toFixed(2)}</span>
+                    </div>
+                    <div className="col-span-2 flex justify-between border-t border-green-200 pt-2 mt-1">
+                      <span className="text-green-700 font-medium">新总租金：</span>
+                      <span className="font-bold text-green-900">¥{renewSummary.newTotalRent.toFixed(2)}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="block text-sm font-medium text-gray-700">备注</label>
+                <textarea
+                  value={renewFormData.remark}
+                  onChange={(e) => setRenewFormData({ ...renewFormData, remark: e.target.value })}
+                  rows={2}
+                  placeholder="续租备注信息"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none resize-none"
+                />
+              </div>
+            </div>
+            <div className="flex gap-3 p-6 border-t border-gray-200">
+              <button
+                onClick={handleRenew}
+                disabled={!renewSummary}
+                className={cn(
+                  "flex-1 py-2 rounded-lg font-medium transition-colors",
+                  renewSummary
+                    ? "bg-amber-500 text-white hover:bg-amber-600"
+                    : "bg-gray-200 text-gray-400 cursor-not-allowed"
+                )}
+              >
+                确认续租
+              </button>
+              <button
+                onClick={closeRenewModal}
                 className="flex-1 py-2 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200 transition-colors"
               >
                 取消

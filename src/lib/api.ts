@@ -96,6 +96,11 @@ export const api = {
       request(`/orders/${id}/confirm`, { method: 'PUT' }),
     cancel: (id: number) =>
       request(`/orders/${id}/cancel`, { method: 'PUT' }),
+    renew: (id: number, data: { new_end_date: string; new_expected_return_time?: string; remark?: string }) =>
+      request(`/orders/${id}/renew`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
   },
 
   lendings: {

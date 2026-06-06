@@ -106,6 +106,24 @@ interface Settlement {
   settled_by_name: string
 }
 
+interface Renewal {
+  id: number
+  order_id: number
+  old_end_date: string
+  new_end_date: string
+  old_expected_return_time: string
+  new_expected_return_time: string
+  old_days: number
+  new_days: number
+  old_total_rent: number
+  new_total_rent: number
+  additional_rent: number
+  handler_id: number
+  created_at: string
+  remark: string | null
+  handler_name: string
+}
+
 const router = Router()
 
 router.get('/', authenticateToken, (req: Request, res: Response): void => {
@@ -213,13 +231,23 @@ router.get('/:id', authenticateToken, (req: Request, res: Response): void => {
     `
     const settlement = db.prepare(settlementQuery).get(id) as Settlement | undefined
 
+    const renewalQuery = `
+      SELECT r.*, u.name as handler_name
+      FROM renewals r
+      LEFT JOIN users u ON r.handler_id = u.id
+      WHERE r.order_id = ?
+      ORDER BY r.created_at ASC
+    `
+    const renewals = db.prepare(renewalQuery).all(id) as Renewal[]
+
     res.json({
       success: true,
       data: {
         ...order as object,
         lending,
         return: returnRecord,
-        settlement
+        settlement,
+        renewals
       }
     })
   } catch (error) {
@@ -390,6 +418,136 @@ router.put('/:id/cancel', authenticateToken, (req: Request, res: Response): void
     })
   } catch (error) {
     res.status(500).json({ success: false, error: '取消订单失败' })
+  }
+})
+
+router.put('/:id/renew', authenticateToken, requireRole('clerk', 'admin'), (req: Request, res: Response): void => {
+  try {
+    const { id } = req.params
+    const { new_end_date, new_expected_return_time, remark } = req.body
+
+    if (!new_end_date) {
+      res.status(400).json({ success: false, error: '缺少新结束日期' })
+      return
+    }
+
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Order | undefined
+    if (!order) {
+      res.status(404).json({ success: false, error: '订单不存在' })
+      return
+    }
+
+    if (order.status !== 'lent') {
+      res.status(400).json({ success: false, error: '只有已出借状态的订单可以续租' })
+      return
+    }
+
+    const newEnd = new Date(new_end_date)
+    const oldEnd = new Date(order.end_date)
+
+    if (isNaN(newEnd.getTime())) {
+      res.status(400).json({ success: false, error: '新结束日期格式无效' })
+      return
+    }
+
+    if (newEnd <= oldEnd) {
+      res.status(400).json({ success: false, error: '新结束日期必须晚于原结束日期' })
+      return
+    }
+
+    const equipment = db.prepare('SELECT * FROM equipments WHERE id = ?').get(order.equipment_id) as Equipment | undefined
+    if (!equipment) {
+      res.status(404).json({ success: false, error: '器材不存在' })
+      return
+    }
+
+    const return_time = new_expected_return_time || (new_end_date + ' 23:59:59')
+    const newExpectedReturn = new Date(return_time)
+    if (isNaN(newExpectedReturn.getTime())) {
+      res.status(400).json({ success: false, error: '预计归还时间格式无效' })
+      return
+    }
+
+    const conflictQuery = `
+      SELECT COUNT(*) as count FROM orders
+      WHERE equipment_id = ?
+        AND id != ?
+        AND status != 'cancelled'
+        AND start_date < ?
+        AND end_date > ?
+    `
+    const { count } = db.prepare(conflictQuery).get(
+      order.equipment_id,
+      id,
+      new_end_date,
+      order.start_date
+    ) as { count: number }
+
+    if (count > 0) {
+      res.status(400).json({ success: false, error: '该器材在续租时段内已被预约' })
+      return
+    }
+
+    const start = new Date(order.start_date)
+    const new_days = Math.ceil((newEnd.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
+    const new_total_rent = Number((new_days * equipment.daily_rent).toFixed(2))
+    const additional_rent = Number((new_total_rent - order.total_rent).toFixed(2))
+
+    const insertRenewal = db.prepare(`
+      INSERT INTO renewals (
+        order_id, old_end_date, new_end_date, old_expected_return_time, new_expected_return_time,
+        old_days, new_days, old_total_rent, new_total_rent, additional_rent, handler_id, remark
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    insertRenewal.run(
+      id,
+      order.end_date,
+      new_end_date,
+      order.expected_return_time,
+      return_time,
+      order.days,
+      new_days,
+      order.total_rent,
+      new_total_rent,
+      additional_rent,
+      req.user!.id,
+      remark || null
+    )
+
+    const updateOrder = db.prepare(`
+      UPDATE orders 
+      SET end_date = ?, expected_return_time = ?, days = ?, total_rent = ?
+      WHERE id = ?
+    `)
+    updateOrder.run(
+      new_end_date,
+      return_time,
+      new_days,
+      new_total_rent,
+      id
+    )
+
+    const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Order
+
+    const renewalQuery = `
+      SELECT r.*, u.name as handler_name
+      FROM renewals r
+      LEFT JOIN users u ON r.handler_id = u.id
+      WHERE r.order_id = ?
+      ORDER BY r.created_at ASC
+    `
+    const renewals = db.prepare(renewalQuery).all(id) as Renewal[]
+
+    res.json({
+      success: true,
+      data: {
+        order: updatedOrder,
+        renewals,
+        additional_rent
+      }
+    })
+  } catch (error) {
+    res.status(500).json({ success: false, error: '续租失败' })
   }
 })
 

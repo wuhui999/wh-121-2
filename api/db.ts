@@ -139,7 +139,27 @@ export function initDatabase() {
       FOREIGN KEY (handler_id) REFERENCES users(id)
     );
 
+    CREATE TABLE IF NOT EXISTS renewals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      old_end_date DATE NOT NULL,
+      new_end_date DATE NOT NULL,
+      old_expected_return_time DATETIME NOT NULL,
+      new_expected_return_time DATETIME NOT NULL,
+      old_days INTEGER NOT NULL,
+      new_days INTEGER NOT NULL,
+      old_total_rent DECIMAL(10,2) NOT NULL,
+      new_total_rent DECIMAL(10,2) NOT NULL,
+      additional_rent DECIMAL(10,2) NOT NULL,
+      handler_id INTEGER NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      remark TEXT,
+      FOREIGN KEY (order_id) REFERENCES orders(id),
+      FOREIGN KEY (handler_id) REFERENCES users(id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_renewals_order ON renewals(order_id);
     CREATE INDEX IF NOT EXISTS idx_orders_equipment ON orders(equipment_id);
     CREATE INDEX IF NOT EXISTS idx_orders_dates ON orders(start_date, end_date);
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
